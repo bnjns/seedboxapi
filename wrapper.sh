@@ -25,44 +25,14 @@ else
 	fi
 fi
 
-grep mam_id ${COOKIEFILE} > /dev/null 2>/dev/null
-if [ $? -ne 0 ]
+has_session() {
+	grep -q mam_id ${COOKIEFILE} 2>/dev/null
+}
+
+if ! has_session && [ "x$mam_id" == "x" ]
 then
-	if [ "x$mam_id" == "x" ]
-	then
-		echo no mam_id, and no existing session.
-		exit 1
-	fi
-
-	echo No existing session, creating new cookie file using mam_id from environment
-	curl -s -b mam_id=${mam_id} -c ${COOKIEFILE} https://t.myanonamouse.net/json/dynamicSeedbox.php > /tmp/MAM.output
-	grep '"Success":true' /tmp/MAM.output > /dev/null 2>/dev/null
-  	if [ $? -ne 0 ]
-  	then
-		echo mam_id passed on command line is invalid
-		exit 1
-	else
-		grep mam_id ${COOKIEFILE} > /dev/null 2>/dev/null
-		if [ $? -ne 0 ]
-		then
-			echo Command successful, but failed to create cookie file.
-			exit 1
-		else
-			echo New session created.
-		fi
-	fi
-else
-	curl -s -b ${COOKIEFILE} -c ${COOKIEFILE} https://t.myanonamouse.net/json/dynamicSeedbox.php > /tmp/MAM.output
-	grep '"Success":true' /tmp/MAM.output > /dev/null 2>/dev/null
-  	if [ $? -ne 0 ]
-  	then
-		echo response: `cat /tmp/MAM.output`
-		echo Current cookie file is invalid.  Please delete it, set the mam_id, and restart the container.
-		exit 1
-	else
-		echo Session is valid
-	fi
-
+	echo no mam_id, and no existing session.
+	exit 1
 fi
 
 OLDIP=`cat $CACHEFILE 2>/dev/null`
@@ -71,50 +41,39 @@ while [ $PPID -ne 1 ]
 do
 	OLDIP=`cat $CACHEFILE 2>/dev/null`
 
-	NEWIP=`curl -s ip4.me/api/ | md5sum - | awk '{print $1}'`
+	NEWIP=`curl -s -4 https://ip.me/ | md5sum - | awk '{print $1}'`
 	if [ "x$DEBUG" != "x" ]
 	then
-		echo Current IP:  `curl -s ip4.me/api/`
+		echo Current IP:  `curl -s -4 https://ip.me/`
 	fi
 	
 	# Check to see if the IP address has changed
 	if [ "${OLDIP}" != "${NEWIP}" ]
 	then
   		echo New IP detected
-  		curl -s -b $COOKIEFILE -c $COOKIEFILE https://t.myanonamouse.net/json/dynamicSeedbox.php > /tmp/MAM.output
-
-		grep -E 'No Session Cookie|Invalid session' /tmp/MAM.output > /dev/null 2>/dev/null
-		if [ $? -eq 0 ]
+		if has_session
 		then
-			echo response: `cat /tmp/MAM.output`
-			echo Current cookie file is invalid.  Please delete it, set the mam_id, and restart the container.
-			exit 1
+			curl -s -b $COOKIEFILE -c $COOKIEFILE https://t.myanonamouse.net/json/dynamicSeedbox.php > /tmp/MAM.output
+		else
+			echo No existing session, creating new cookie file using mam_id from environment
+			curl -s -b mam_id=${mam_id} -c $COOKIEFILE https://t.myanonamouse.net/json/dynamicSeedbox.php > /tmp/MAM.output
 		fi
-	
+		echo Response:  \"`cat /tmp/MAM.output`\"
+
   		# If that command worked, and we therefore got the success message
   		# from MAM, update the CACHEFILE for the next execution
-		grep '"Success":true' /tmp/MAM.output > /dev/null 2>/dev/null
-  		if [ $? -eq 0 ]
-  		then
-			echo Response:  \"`cat /tmp/MAM.output`\"
-    			echo $NEWIP > $CACHEFILE
-			OLDPID=$NEWIP
+		if grep -q '"Success":true' /tmp/MAM.output
+		then
+			echo $NEWIP > $CACHEFILE
+			has_session || echo Command successful, but failed to create cookie file.
 		else
-			grep 'Last change too recent' /tmp/MAM.output > /dev/null 2>/dev/null
-			if [ $? -eq 0 ]
-			then
-				echo Last update too recent - sleeping
-			else
-				echo response: `cat /tmp/MAM.output`
-				echo Invalid response
-				exit 1
-			fi
-  		fi
+			echo Update failed - retrying in $SLEEPTIME seconds
+		fi
 	else
 		echo "No IP change detected: `date`"
 	fi
 	sleep $SLEEPTIME
 
 	# Empty the IP file if it has not been rotated for more than 30 days, this will enforce session freshness.
-	find $CACHEFILE -mtime +30 -delete
+	find $CACHEFILE -mtime +30 -delete 2>/dev/null
 done
